@@ -1,32 +1,38 @@
 {
   "name": "negotiation-flow",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "A lightweight JavaScript negotiation rules engine",
   "type": "module",
   "main": "./src/index.js",
-    "repository": {
+  "types": "./index.d.ts",
+  "repository": {
     "type": "git",
     "url": "https://github.com/Daviz8/negotiation-flow/"
   },
   "exports": {
     ".": "./src/index.js"
   },
-
-   "files": [
+  "files": [
     "src/",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-  "test": "vitest run",
-  "test:watch": "vitest"
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "verify":"npm run test"
   },
+
+   "homepage": "https://negotiationflowdocs.vercel.app/",
+
   "keywords": [
     "negotiation",
     "trade-in",
     "offers",
     "counter-offer"
   ],
+
+  
   "license": "MIT",
   "devDependencies": {
     "vitest": "^5.0.5"

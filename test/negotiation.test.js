@@ -4,7 +4,9 @@ import {
   createOffer,
   respondToOffer,
   SALE_STATUS,
-  MAX_NEGOTIATION_ROUNDS
+  MAX_NEGOTIATION_ROUNDS,
+  ERROR_CODES,
+  NegotiationError
 } from "../src/index.js";
 
 // Create a fresh sale object for each test.
@@ -341,4 +343,180 @@ it("continues negotiating when an offer is rejected without a counter-price", ()
     .toBe("rejected");
 
   expect(result.finalRejected).toBe(false);
+});
+
+//NEW TEST CASES 09/12
+// ===== New Edge Case Tests =====
+
+describe("negotiationCount validation", () => {
+  it("rejects negative negotiationCount", () => {
+    const sale = { ...baseSale(), negotiationCount: -1 };
+    expect(() => createOffer(sale, { offerPrice: 50000 })).toThrow(
+      NegotiationError
+    );
+  });
+
+  it("rejects decimal negotiationCount", () => {
+    const sale = { ...baseSale(), negotiationCount: 1.5 };
+    expect(() => createOffer(sale, { offerPrice: 50000 })).toThrow(
+      NegotiationError
+    );
+  });
+
+  it("rejects string negotiationCount", () => {
+    const sale = { ...baseSale(), negotiationCount: "abc" };
+    expect(() => createOffer(sale, { offerPrice: 50000 })).toThrow(
+      NegotiationError
+    );
+  });
+
+  it("accepts zero negotiationCount", () => {
+    const sale = { ...baseSale(), negotiationCount: 0 };
+    const result = createOffer(sale, { offerPrice: 50000 });
+    expect(result.saleRequest.negotiationCount).toBe(1);
+  });
+
+  it("accepts string number negotiationCount", () => {
+    const sale = { ...baseSale(), negotiationCount: "3" };
+    const result = createOffer(sale, { offerPrice: 50000 });
+    expect(result.saleRequest.negotiationCount).toBe(4);
+  });
+});
+
+describe("closed negotiation protection", () => {
+  it("prevents createOffer after OFFER_ACCEPTED", () => {
+    let sale = createOffer(baseSale(), { offerPrice: 50000 }).saleRequest;
+    sale = respondToOffer(sale, { response: "accepted" }).saleRequest;
+
+    expect(() => createOffer(sale, { offerPrice: 55000 })).toThrow(
+      NegotiationError
+    );
+  });
+
+  it("prevents createOffer after REJECTED", () => {
+    let sale = baseSale();
+    for (let i = 0; i < MAX_NEGOTIATION_ROUNDS; i++) {
+      sale = createOffer(sale, { offerPrice: 50000 }).saleRequest;
+      sale = respondToOffer(sale, { response: "rejected" }).saleRequest;
+    }
+
+    expect(() => createOffer(sale, { offerPrice: 55000 })).toThrow(
+      NegotiationError
+    );
+  });
+
+  it("prevents respondToOffer after OFFER_ACCEPTED", () => {
+    let sale = createOffer(baseSale(), { offerPrice: 50000 }).saleRequest;
+    sale = respondToOffer(sale, { response: "accepted" }).saleRequest;
+
+    expect(() => respondToOffer(sale, { response: "rejected" })).toThrow(
+      NegotiationError
+    );
+  });
+
+  it("prevents respondToOffer after REJECTED", () => {
+    let sale = baseSale();
+    for (let i = 0; i < MAX_NEGOTIATION_ROUNDS; i++) {
+      sale = createOffer(sale, { offerPrice: 50000 }).saleRequest;
+      sale = respondToOffer(sale, { response: "rejected" }).saleRequest;
+    }
+
+    expect(() => respondToOffer(sale, { response: "accepted" })).toThrow(
+      NegotiationError
+    );
+  });
+});
+
+describe("counterPrice validation on accept", () => {
+  it("rejects non-zero counterPrice on accepted offer", () => {
+    const offeredSale = createOffer(baseSale(), { offerPrice: 50000 }).saleRequest;
+
+    expect(() =>
+      respondToOffer(offeredSale, {
+        response: "accepted",
+        counterPrice: 1000,
+      })
+    ).toThrow(NegotiationError);
+  });
+
+  it("accepts zero counterPrice on accepted offer", () => {
+    const offeredSale = createOffer(baseSale(), { offerPrice: 50000 }).saleRequest;
+
+    const result = respondToOffer(offeredSale, {
+      response: "accepted",
+      counterPrice: 0,
+    });
+
+    expect(result.saleRequest.status).toBe(SALE_STATUS.OFFER_ACCEPTED);
+  });
+
+  it("accepts undefined counterPrice on accepted offer", () => {
+    const offeredSale = createOffer(baseSale(), { offerPrice: 50000 }).saleRequest;
+
+    const result = respondToOffer(offeredSale, {
+      response: "accepted",
+    });
+
+    expect(result.saleRequest.status).toBe(SALE_STATUS.OFFER_ACCEPTED);
+  });
+});
+
+describe("error codes", () => {
+  it("throws INVALID_NEGOTIATION_COUNT for negative count", () => {
+    const sale = { ...baseSale(), negotiationCount: -1 };
+    try {
+      createOffer(sale, { offerPrice: 50000 });
+    } catch (e) {
+      expect(e).toBeInstanceOf(NegotiationError);
+      expect(e.code).toBe(ERROR_CODES.INVALID_NEGOTIATION_COUNT);
+    }
+  });
+
+  it("throws MAX_ROUNDS_EXCEEDED when limit reached", () => {
+    const sale = { ...baseSale(), negotiationCount: MAX_NEGOTIATION_ROUNDS };
+    try {
+      createOffer(sale, { offerPrice: 50000 });
+    } catch (e) {
+      expect(e).toBeInstanceOf(NegotiationError);
+      expect(e.code).toBe(ERROR_CODES.MAX_ROUNDS_EXCEEDED);
+    }
+  });
+
+  it("throws NEGOTIATION_CLOSED for createOffer on closed sale", () => {
+    let sale = createOffer(baseSale(), { offerPrice: 50000 }).saleRequest;
+    sale = respondToOffer(sale, { response: "accepted" }).saleRequest;
+
+    try {
+      createOffer(sale, { offerPrice: 55000 });
+    } catch (e) {
+      expect(e).toBeInstanceOf(NegotiationError);
+      expect(e.code).toBe(ERROR_CODES.NEGOTIATION_CLOSED);
+    }
+  });
+
+  it("throws INVALID_COUNTER_PRICE for negative counter", () => {
+    const offeredSale = createOffer(baseSale(), { offerPrice: 50000 }).saleRequest;
+    try {
+      respondToOffer(offeredSale, {
+        response: "rejected",
+        counterPrice: -1000,
+      });
+    } catch (e) {
+      expect(e).toBeInstanceOf(NegotiationError);
+      expect(e.code).toBe(ERROR_CODES.INVALID_COUNTER_PRICE);
+    }
+  });
+
+  it("throws COUNTER_PRICE_NOT_ALLOWED on accept with counter", () => {
+    const offeredSale = createOffer(baseSale(), { offerPrice: 50000 }).saleRequest;
+    try {
+      respondToOffer(offeredSale, {
+        response: "accepted",
+        counterPrice: 1000,
+      });
+    } catch (e) {
+      expect(e).toBeInstanceOf(NegotiationError);
+      expect(e.code).toBe(ERROR_CODES.COUNTER_PRICE_NOT_ALLOWED);
+    }
+  });
 });

@@ -2,6 +2,27 @@
 
 export const MAX_NEGOTIATION_ROUNDS = 5;
 
+export const ERROR_CODES = Object.freeze({
+  INVALID_PRICE: "INVALID_PRICE",
+  INVALID_NEGOTIATION_COUNT: "INVALID_NEGOTIATION_COUNT",
+  NEGOTIATION_CLOSED: "NEGOTIATION_CLOSED",
+  MAX_ROUNDS_EXCEEDED: "MAX_ROUNDS_EXCEEDED",
+  NO_PENDING_OFFER: "NO_PENDING_OFFER",
+  ALREADY_RESPONDED: "ALREADY_RESPONDED",
+  INVALID_RESPONSE: "INVALID_RESPONSE",
+  INVALID_COUNTER_PRICE: "INVALID_COUNTER_PRICE",
+  COUNTER_PRICE_NOT_ALLOWED: "COUNTER_PRICE_NOT_ALLOWED",
+});
+
+export class NegotiationError extends Error {
+  constructor(message, code, details = {}) {
+    super(message);
+    this.name = "NegotiationError";
+    this.code = code;
+    this.details = details;
+  }
+}
+
 export const SALE_STATUS = Object.freeze({
   SUBMITTED: "submitted",
   NEGOTIATING: "negotiating",
@@ -42,8 +63,21 @@ function copySale(sale) {
     copiedSale.negotiations = [];
   }
 
-  // Set the negotiation count to zero if it is missing or falsy.
-  copiedSale.negotiationCount = Number(sale.negotiationCount || 0);
+  // Validate and set the negotiation count
+  const rawCount = sale.negotiationCount;
+  if (rawCount !== undefined && rawCount !== null && rawCount !== "") {
+    const count = Number(rawCount);
+    if (!Number.isInteger(count) || count < 0) {
+      throw new NegotiationError(
+        "negotiationCount must be a non-negative integer.",
+        ERROR_CODES.INVALID_NEGOTIATION_COUNT,
+        { provided: rawCount }
+      );
+    }
+    copiedSale.negotiationCount = count;
+  } else {
+    copiedSale.negotiationCount = 0;
+  }
 
   return copiedSale;
 }
@@ -59,10 +93,26 @@ export function createOffer(saleInput,{ offerPrice, message = "",
   const sale = copySale(saleInput);
   const price = positiveMoney(offerPrice, "offerPrice");
 
-  if (sale.negotiationCount >= MAX_NEGOTIATION_ROUNDS) {
-    sale.status = SALE_STATUS.REJECTED;
+  // Prevent new offers on closed negotiations
+  const closedStatuses = [
+    SALE_STATUS.OFFER_ACCEPTED,
+    SALE_STATUS.REJECTED,
+    SALE_STATUS.BOUGHT,
+  ];
+  if (closedStatuses.includes(sale.status)) {
+    throw new NegotiationError(
+      `Cannot create offer: negotiation is already ${sale.status}.`,
+      ERROR_CODES.NEGOTIATION_CLOSED,
+      { currentStatus: sale.status }
+    );
+  }
 
-    throw new Error("Negotiation limit reached. This request is rejected.");
+  if (sale.negotiationCount >= MAX_NEGOTIATION_ROUNDS) {
+    throw new NegotiationError(
+      "Negotiation limit reached. This request is rejected.",
+      ERROR_CODES.MAX_ROUNDS_EXCEEDED,
+      { maxRounds: MAX_NEGOTIATION_ROUNDS, currentRound: sale.negotiationCount }
+    );
   }
 
   // Close an older unanswered offer before adding a new one (i.e if ).
@@ -115,45 +165,76 @@ export function respondToOffer(
   const sale = copySale(saleInput);
 
   if (!["accepted", "rejected"].includes(response)) {
-    throw new TypeError( 'response must be "accepted" or "rejected".'  );
+    throw new NegotiationError(
+      'response must be "accepted" or "rejected".',
+      ERROR_CODES.INVALID_RESPONSE,
+      { provided: response }
+    );
   }
 
   // Get the latest negotiation round.
   const latest = sale.negotiations.at(-1);
 
   if (!latest) {
-    throw new Error("No admin offer found to respond to.");
+    throw new NegotiationError(
+      "No admin offer found to respond to.",
+      ERROR_CODES.NO_PENDING_OFFER
+    );
   }
 
   // Make sure this offer has not already been answered.
   if (latest.sellerResponse !== "pending") {
-    throw new Error("This offer has already been responded to.");
+    throw new NegotiationError(
+      "This offer has already been responded to.",
+      ERROR_CODES.ALREADY_RESPONDED,
+      { trialNumber: latest.trialNumber }
+    );
+  }
+
+  // Prevent responding on closed negotiations (after the offer-specific check)
+  const closedStatuses = [
+    SALE_STATUS.OFFER_ACCEPTED,
+    SALE_STATUS.REJECTED,
+    SALE_STATUS.BOUGHT,
+  ];
+  if (closedStatuses.includes(sale.status)) {
+    throw new NegotiationError(
+      `Cannot respond: negotiation is already ${sale.status}.`,
+      ERROR_CODES.NEGOTIATION_CLOSED,
+      { currentStatus: sale.status }
+    );
   }
 
   // Convert the counter-price to a number.
   // Convert the counter-price to a number.
-let counter;
+// Convert the counter-price to a number.
+  let counter;
 
-if (
-  counterPrice === undefined ||
-  counterPrice === null ||
-  counterPrice === ""
-) {
-  counter = 0;
-} else {
-  counter = Number(counterPrice);
-}
+  if (
+    counterPrice === undefined ||
+    counterPrice === null ||
+    counterPrice === ""
+  ) {
+    counter = 0;
+  } else {
+    counter = Number(counterPrice);
+  }
 
-// Make sure the counter-price is valid.
-if (!Number.isFinite(counter) || counter < 0) {
-  throw new TypeError(
-    "counterPrice must be zero or a positive number."
-  );
-}
-
+  // Validate counter-price
   if (!Number.isFinite(counter) || counter < 0) {
-    throw new TypeError(
-      "counterPrice must be zero or a positive number."
+    throw new NegotiationError(
+      "counterPrice must be zero or a positive number.",
+      ERROR_CODES.INVALID_COUNTER_PRICE,
+      { provided: counterPrice }
+    );
+  }
+
+  // On acceptance, counterPrice must be 0
+  if (response === "accepted" && counter !== 0) {
+    throw new NegotiationError(
+      "counterPrice must be 0 when response is 'accepted'.",
+      ERROR_CODES.COUNTER_PRICE_NOT_ALLOWED,
+      { provided: counter }
     );
   }
 
