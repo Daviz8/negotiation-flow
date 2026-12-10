@@ -3,4 +3,6 @@ export {
   SALE_STATUS,
   createOffer,
   respondToOffer,
+  ERROR_CODES,
+  NegotiationError,
 } from "./negotiation.js";
